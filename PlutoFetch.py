@@ -1234,6 +1234,9 @@ def prepare_playlists(master_url, jwt, include_filler=False):
 # ---------------- Local FFmpeg merge ----------------
 
 def merge(video, audio, output):
+    if audio is not None:
+        from PlutoFetchVODSync import merge_sections
+        return merge_sections(video, audio, output)
     import math
 
     print("\nValidating HLS playlists...")
