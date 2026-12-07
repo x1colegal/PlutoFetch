@@ -876,7 +876,25 @@ class DownloadQueue:
                 if STOP.is_set():
                     raise KeyboardInterrupt
 
-                size = future.result()
+                try:
+                    size = future.result()
+                except Exception as exc:
+                    failed_url = future_urls[future]
+                    parsed = urlparse(failed_url)
+                    print(
+                        "\nHLS resource failed:"
+                        f" {parsed.hostname}{parsed.path}",
+                        flush=True
+                    )
+                    print(
+                        f"Failure: {type(exc).__name__}: {exc}",
+                        flush=True
+                    )
+                    print(
+                        f"Completed resources: {completed}/{total}",
+                        flush=True
+                    )
+                    raise
 
                 completed += 1
                 downloaded += size
