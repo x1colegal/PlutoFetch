@@ -972,6 +972,105 @@ def format_eta(seconds):
     return f"{minutes:02d}:{secs:02d}"
 
 
+
+def clean_vod_playlist(text, label, include_filler=False):
+    from urllib.parse import unquote
+
+    if not include_filler:
+        text = remove_trailing_filler(text, label)
+
+    lines = text.splitlines()
+    sections = [[]]
+
+    for line in lines:
+        if line.strip() == "#EXT-X-DISCONTINUITY":
+            sections.append([line])
+        else:
+            sections[-1].append(line)
+
+    def is_ad(url):
+        decoded = url.lower()
+        for _ in range(3):
+            newer = unquote(decoded)
+            if newer == decoded:
+                break
+            decoded = newer
+
+        return (
+            "_ad/creative/" in decoded
+            or "_ad_bumper_" in decoded
+        )
+
+    result = []
+    removed_segments = 0
+    removed_seconds = 0.0
+    removed_sections = 0
+
+    for section in sections:
+        media = [
+            line.strip()
+            for line in section
+            if line.strip() and not line.startswith("#")
+        ]
+
+        if not media:
+            result.extend(section)
+            continue
+
+        ad_flags = [is_ad(url) for url in media]
+
+        if any(ad_flags) and not all(ad_flags):
+            raise RuntimeError(
+                f"Mixed ad/content HLS section in {label}; "
+                "refusing to remove legitimate segments."
+            )
+
+        if all(ad_flags):
+            removed_sections += 1
+            removed_segments += len(media)
+
+            for line in section:
+                if line.startswith("#EXTINF:"):
+                    removed_seconds += float(
+                        line.split(":", 1)[1].split(",", 1)[0]
+                    )
+
+            continue
+
+        result.extend(section)
+
+    if not any(
+        line.strip() and not line.startswith("#")
+        for line in result
+    ):
+        raise RuntimeError(
+            f"No content segments remain in {label}."
+        )
+
+    # An ad at the end can contain the original ENDLIST.
+    # Always preserve the proper VOD termination.
+    if any(
+        line.strip() == "#EXT-X-ENDLIST"
+        for line in lines
+    ):
+        result = [
+            line for line in result
+            if line.strip() != "#EXT-X-ENDLIST"
+        ]
+        result.append("#EXT-X-ENDLIST")
+
+    if removed_sections:
+        print(
+            f"Skipping ads ({label}): "
+            f"{removed_seconds:.2f}s, "
+            f"{removed_segments} segments, "
+            f"{removed_sections} sections",
+            flush=True
+        )
+
+    return "\n".join(result) + "\n"
+
+
 def rewrite_playlist(text, base_url, queue, name):
     result = []
     uri_pattern = re.compile(r'URI="([^"]+)"')
@@ -1115,7 +1214,7 @@ def prepare_playlists(master_url, jwt, include_filler=False):
     queue = DownloadQueue()
 
     video = rewrite_playlist(
-        (load_playlist(video_url, jwt) if include_filler else remove_trailing_filler(load_playlist(video_url, jwt), "video")),
+        clean_vod_playlist(load_playlist(video_url, jwt), "video", include_filler),
         video_url, queue, "video"
     )
 
@@ -1125,7 +1224,7 @@ def prepare_playlists(master_url, jwt, include_filler=False):
         print("Separate audio track detected.")
 
         audio = rewrite_playlist(
-            (load_playlist(audio_url, jwt) if include_filler else remove_trailing_filler(load_playlist(audio_url, jwt), "audio")),
+            clean_vod_playlist(load_playlist(audio_url, jwt), "audio", include_filler),
             audio_url, queue, "audio"
         )
 
