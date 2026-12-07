@@ -141,7 +141,7 @@ def cleanup(mode):
 
 
 def check_dependencies(is_live=False):
-    for name in ("ffmpeg",):
+    for name in (("ffmpeg",) if is_live else ("ffmpeg", "ffprobe")):
         if shutil.which(name) is None:
             raise RuntimeError(
                 f"Missing dependency: {name}"
@@ -1117,16 +1117,41 @@ def prepare_playlists(master_url, jwt, include_filler=False):
 # ---------------- Local FFmpeg merge ----------------
 
 def merge(video, audio, output):
-    print("\nMerging local media files...")
+    import math
 
-    partial = output.with_name(
-        output.stem + ".partial.mp4"
-    )
+    print("\nValidating HLS playlists...")
+
+    def playlist_duration(path):
+        durations = []
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line.startswith("#EXTINF:"):
+                durations.append(
+                    float(line.split(":", 1)[1].split(",", 1)[0])
+                )
+        if not durations:
+            raise RuntimeError(f"No HLS segments in {path}")
+        return sum(durations), len(durations)
+
+    vd, vn = playlist_duration(video)
+    print(f"HLS video: {vd:.2f}s | {vn} segments")
+
+    ad = None
+    if audio is not None:
+        ad, an = playlist_duration(audio)
+        print(f"HLS audio: {ad:.2f}s | {an} segments")
+
+        if abs(vd - ad) > max(20.0, max(vd, ad) * 0.02):
+            raise RuntimeError(
+                f"HLS track duration mismatch: video {vd:.2f}s, "
+                f"audio {ad:.2f}s. Temporary files preserved."
+            )
+
+    partial = output.with_name(output.stem + ".partial.mp4")
 
     command = [
         "ffmpeg",
         "-hide_banner",
-        "-loglevel", "error",
+        "-loglevel", "warning",
         "-stats",
         "-y",
         "-protocol_whitelist", "file,crypto,data",
@@ -1154,17 +1179,85 @@ def merge(video, audio, output):
         str(partial)
     ]
 
+    print("\nMerging local media files...")
+
     try:
         run(command, capture=True)
 
         if not partial.exists() or partial.stat().st_size == 0:
             raise RuntimeError("FFmpeg generated an empty file.")
 
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries",
+                "stream=codec_type,duration",
+                "-of", "json",
+                str(partial)
+            ],
+            capture_output=True,
+            text=True,
+            check=True
+        )
+
+        streams = json.loads(probe.stdout).get("streams", [])
+
+        def duration(kind):
+            values = []
+            for stream in streams:
+                if stream.get("codec_type") == kind:
+                    try:
+                        value = float(stream["duration"])
+                        if math.isfinite(value):
+                            values.append(value)
+                    except (KeyError, ValueError, TypeError):
+                        pass
+            return max(values) if values else None
+
+        actual_video = duration("video")
+        actual_audio = duration("audio")
+
+        print(
+            "MP4 durations: "
+            f"video={actual_video}, audio={actual_audio}",
+            flush=True
+        )
+
+        if actual_video is None:
+            raise RuntimeError("Final MP4 has no video stream.")
+
+        expected = vd
+        tolerance = max(12.0, expected * 0.01)
+
+        if actual_video < expected - tolerance:
+            raise RuntimeError(
+                f"INCOMPLETE VIDEO: expected about {expected:.2f}s, "
+                f"got {actual_video:.2f}s. "
+                "Temporary files preserved."
+            )
+
+        if ad is not None:
+            if actual_audio is None:
+                raise RuntimeError("Final MP4 has no audio stream.")
+
+            if actual_audio < ad - max(12.0, ad * 0.01):
+                raise RuntimeError(
+                    f"INCOMPLETE AUDIO: expected about {ad:.2f}s, "
+                    f"got {actual_audio:.2f}s."
+                )
+
         partial.replace(output)
+        print("VOD validation passed.")
 
     except BaseException:
-        partial.unlink(missing_ok=True)
+        print(
+            "VOD merge/validation failed. "
+            f"Partial MP4 retained at: {partial}",
+            flush=True
+        )
         raise
+
 
 
 # ---------------- Main ----------------
