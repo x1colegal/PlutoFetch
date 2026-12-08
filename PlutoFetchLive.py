@@ -942,17 +942,6 @@ class FFmpegTS:
                 )
             blocks.append(audio)
 
-        # Normalize PCR/PTS/DTS and TS continuity for live channels.
-        if not hasattr(self, "_plutofetch_live_clock"):
-            from PlutoFetchLiveTS import ClockRepair
-            self._plutofetch_live_clock = ClockRepair()
-
-        video, audio = self._plutofetch_live_clock.normalize(
-            video, audio if len(self.queues) == 2 else None, duration
-        )
-
-        blocks = [video] + ([audio] if len(self.queues) == 2 else [])
-
         for q, block in zip(self.queues, blocks):
             while not self.p.STOP.is_set():
                 self.check()

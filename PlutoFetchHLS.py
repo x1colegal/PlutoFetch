@@ -310,7 +310,9 @@ def run_hls(p, video_url, audio_url, jwt,
             if not live:
                 command += ["-re"]
 
-            command += [
+            # Independent HLS demuxers prevent audio playlist reloads
+            # from blocking the video rendition in the master input.
+            input_options = [
                 "-rw_timeout", "10000000",
                 "-reconnect", "1",
                 "-reconnect_streamed", "1",
@@ -319,15 +321,29 @@ def run_hls(p, video_url, audio_url, jwt,
                 "-reconnect_delay_max", "2",
                 "-max_reload", "8",
                 "-m3u8_hold_counters", "8",
-                "-live_start_index", "-3",
                 "-fflags", "+genpts+discardcorrupt",
-                "-dts_delta_threshold", "10",
+                "-dts_delta_threshold", "0.5",
                 "-protocol_whitelist",
                 "file,http,https,tcp,tls,crypto,data",
-                "-i", relay.base + "/master.m3u8",
+            ]
+            audio_map = "1:a:0" if audio_url else "0:a:0?"
+            command += input_options + [
+                "-live_start_index", "-3",
+                "-i", relay.base + "/video.m3u8",
+            ]
+            if audio_url:
+                command += input_options
+                if live:
+                    command += ["-prefer_x_start", "1"]
+                command += [
+                    "-live_start_index", "-3",
+                    "-i", relay.base + "/audio.m3u8",
+                ]
+            command += [
                 "-map", "0:v:0",
-                "-map", "0:a:0?",
+                "-map", audio_map,
                 "-c", "copy",
+                "-max_interleave_delta", "1000000",
                 "-muxdelay", "0",
                 "-muxpreload", "0",
                 "-mpegts_flags", "+resend_headers",
@@ -335,7 +351,6 @@ def run_hls(p, video_url, audio_url, jwt,
                 "-f", "mpegts",
                 "pipe:1",
             ]
-
             if output is not None:
                 from pathlib import Path
                 out = Path(output)
@@ -351,7 +366,7 @@ def run_hls(p, video_url, audio_url, jwt,
 
                 command += [
                     "-map", "0:v:0",
-                    "-map", "0:a:0?",
+                    "-map", audio_map,
                     "-c", "copy",
                     "-movflags",
                     "+frag_keyframe+empty_moov+default_base_moof",
